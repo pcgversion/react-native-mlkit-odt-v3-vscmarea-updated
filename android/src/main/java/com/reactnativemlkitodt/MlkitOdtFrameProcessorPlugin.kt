@@ -1,11 +1,13 @@
 package com.reactnativemlkitodt
 
+import android.content.Context
 import android.graphics.*
 import android.graphics.Rect
 import android.graphics.RectF
 import android.net.Uri
 import com.facebook.react.bridge.*
 import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.common.internal.ImageConvertUtils
 import com.google.mlkit.vision.objects.*
 import com.google.mlkit.vision.objects.defaults.ObjectDetectorOptions
 import com.google.mlkit.vision.objects.custom.CustomObjectDetectorOptions
@@ -29,7 +31,9 @@ import com.google.android.gms.tasks.Tasks
 import androidx.annotation.NonNull
 import androidx.annotation.Nullable
 
-import com.mrousavy.camera.frameprocessor.FrameProcessorPlugin
+import com.mrousavy.camera.frameprocessors.Frame
+import com.mrousavy.camera.frameprocessors.FrameProcessorPlugin
+import com.mrousavy.camera.frameprocessors.VisionCameraProxy
 import com.facebook.react.bridge.ReactApplicationContext
 import java.lang.ref.WeakReference
 import com.facebook.react.bridge.ReadableNativeArray
@@ -39,27 +43,74 @@ import com.facebook.react.bridge.WritableNativeMap
 import android.annotation.SuppressLint
 import java.io.ByteArrayOutputStream
 
+import java.io.IOException
+import kotlin.text.format
+import android.os.Environment
 
-class MlkitOdtFrameProcessorPlugin(reactContext: ReactApplicationContext): FrameProcessorPlugin("detectObjects") {
+import java.io.File
+import java.io.FileOutputStream
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+import android.view.Display
+import android.view.Surface
+import android.view.WindowManager
+class MlkitOdtFrameProcessorPlugin(reactContext: ReactApplicationContext, proxy: VisionCameraProxy, options: Map<String, Any>?): FrameProcessorPlugin() {
    
     private val _context:ReactApplicationContext = reactContext
     private var tfObjectDetector: TFObjectDetectorHelper? = null
-    override fun callback(frame: ImageProxy, params: Array<Any>): Any? {
-        
+    
+    override fun callback(frame: Frame, params: Map<String, Any>?): Any? {
+        val imageProxy = frame.imageProxy
+        var newRotation = frame.imageProxy.imageInfo.rotationDegrees
+        val surfaceRotation = getDeviceSurfaceRotation(_context)
+        //val bitmap = convertImageProxyToBitmap(frame.imageProxy)
+         if(surfaceRotation == 0)
+            newRotation = 90
+        if(surfaceRotation == 1)
+            newRotation = 0
+        if(surfaceRotation == 3)
+            newRotation = 180
         @SuppressLint("UnsafeOptInUsageError")
-        val mediaImage: Image? = frame.getImage()
-        Log.d("OB Detector....","${frame.imageInfo.rotationDegrees}");
+        val mediaImage: Image? = imageProxy.image
+        Log.d("OB Detector....","${imageProxy.imageInfo.rotationDegrees}");
         try {
 
             if (params != null && mediaImage != null) {
-                var objectDetectionOptions: ReadableNativeMap =  params[0] as ReadableNativeMap
-                var isSingleImageMode = objectDetectionOptions.getInt("detectorMode")
-                var enableClassification = objectDetectionOptions.getBoolean("shouldEnableClassification") 
-                var enableMultiDetect = objectDetectionOptions.getBoolean("shouldEnableMultipleObjects")
-                var customModel = objectDetectionOptions.getString("customModel")
-                var modelName = objectDetectionOptions.getString("modelName")
+                
+                        val detectorModeRaw = params["detectorMode"]
+                val isSingleImageMode = when (detectorModeRaw) {
+                    is Number -> detectorModeRaw.toInt()
+                    else -> {
+                        Log.w("MlkitOdtPlugin", "detectorMode is missing or not a Number (e.g., Double or Int). Received: '$detectorModeRaw'. Defaulting to 0.")
+                        0 // Default to STREAM_MODE or equivalent
+                    }
+                }
+
+                val enableClassificationRaw = params["shouldEnableClassification"]
+                val enableClassification = when (enableClassificationRaw) {
+                    is Boolean -> enableClassificationRaw
+                    else -> {
+                        Log.w("MlkitOdtPlugin", "shouldEnableClassification is missing or not a Boolean. Received: '$enableClassificationRaw'. Defaulting to false.")
+                        false
+                    }
+                }
+
+                val enableMultiDetectRaw = params["shouldEnableMultipleObjects"]
+                val enableMultiDetect = when (enableMultiDetectRaw) {
+                    is Boolean -> enableMultiDetectRaw
+                    else -> {
+                        Log.w("MlkitOdtPlugin", "shouldEnableMultipleObjects is missing or not a Boolean. Received: '$enableMultiDetectRaw'. Defaulting to false.")
+                        false
+                    }
+                }
+
+                val customModel = params["customModel"] as? String // Expects a String, null if not present or wrong type
+                val modelName = params["modelName"] as? String     // Expects a String, null if not present or wrong type
+
                 if(customModel == "automl"){
-                    val image = InputImage.fromMediaImage(mediaImage, frame.imageInfo.rotationDegrees)
+                    val image = InputImage.fromMediaImage(mediaImage, imageProxy.imageInfo.rotationDegrees)
                     //val image = InputImage.fromMediaImage(mediaImage, 0)
                     var localModel = LocalModel.Builder()
                         .setAssetFilePath("custom_models/object_labeler.tflite")
@@ -92,13 +143,15 @@ class MlkitOdtFrameProcessorPlugin(reactContext: ReactApplicationContext): Frame
                 }else if(customModel == "tensorflow") {
                     if(tfObjectDetector == null)
                         tfObjectDetector = TFObjectDetectorHelper(0.5f, 2, 3, 0, 2, modelName, _context)
+                    val image = InputImage.fromMediaImage(mediaImage, newRotation)
+                    val bitmap = ImageConvertUtils.getInstance().getUpRightBitmap(image)
                     //var mlImage = MediaMlImageBuilder(mediaImage).setRotation(0).build()
-                    //val bitmap = imageProxyToBitmap(frame) ?: return null
-                    val bitmap = convertImageProxyToBitmap(frame)
+                    //val bitmap = imageProxyToBitmap(imageProxy) ?: return null
+                    
                     // Ensure newImage is not null before using it
                     if (bitmap != null) {
-                    //var mlImage = MediaMlImageBuilder(mediaImage).setRotation(frame.imageInfo.rotationDegrees).build()
-                    //var mlImage = MediaMlImageBuilder(mediaImage).setRotation(frame.imageInfo.rotationDegrees).build()
+                    //var mlImage = MediaMlImageBuilder(mediaImage).setRotation(imageProxy.imageInfo.rotationDegrees).build()
+                    //var mlImage = MediaMlImageBuilder(mediaImage).setRotation(imageProxy.imageInfo.rotationDegrees).build()
                         var mlImage = BitmapMlImageBuilder(bitmap).setRotation(0).build()
                         var results = tfObjectDetector?.detectFrameProcessor(mlImage)
                     return tfMakeResultObject(results)
@@ -146,75 +199,89 @@ class MlkitOdtFrameProcessorPlugin(reactContext: ReactApplicationContext): Frame
         return null
     }
 
-    private fun tfMakeResultObject(objects: List<Detection>?): WritableArray {
-        val data: WritableArray = Arguments.createArray()
-        for ((i, detectedObject) in objects!!.withIndex()) {
-        val outputObject = Arguments.createMap()
-        
-        outputObject.putMap("bounding", tfGetBoundingResult(detectedObject!!.boundingBox))
-        Log.i("detected object...","${detectedObject!!.categories[0]}")
-            outputObject.putString("trackingID", detectedObject!!.categories[0].label+""+i)
-            val labels = Arguments.createArray()
-            val lbl = Arguments.createMap()
-            lbl.putString("text", detectedObject!!.categories[0].label)
-            lbl.putString("index","0")
-            lbl.putString("confidence", String.format("%.2f", detectedObject!!.categories[0].score))
-            labels.pushMap(lbl)
-            outputObject.putArray("labels", labels)
-        
-        data.pushMap(outputObject)
+    private fun tfMakeResultObject(objects: List<Detection>?): List<Map<String, Any?>> {
+        if (objects == null) return emptyList()
+
+        val data = mutableListOf<Map<String, Any?>>()
+        for ((i, detectedObject) in objects.withIndex()) {
+            // Ensure there's at least one category to process
+            if (detectedObject.categories.isEmpty()) {
+                Log.w("MlkitOdtPlugin", "Detected object has no categories, skipping.")
+                continue
+            }
+            val category = detectedObject.categories[0]
+
+            val labelsData = mutableListOf<Map<String, String?>>()
+            labelsData.add(mapOf(
+                "text" to category.label,
+                "index" to category.index.toString(), // Use actual index if available, otherwise "0" or similar
+                "confidence" to String.format("%.2f", category.score)
+            ))
+
+            val outputObject = mutableMapOf<String, Any?>(
+                "bounding" to tfGetBoundingResult(detectedObject.boundingBox),
+                "trackingID" to (category.label + i.toString()),
+                "labels" to labelsData
+            )
+            data.add(outputObject)
         }
     return data
   }
 
-  private fun makeResultObject(objects: List<DetectedObject>): WritableArray {
-    val data: WritableArray = Arguments.createArray()
-    var i = 0;
-    for (detectedObject in objects) {
-      val outputObject = Arguments.createMap()
-      outputObject.putMap("bounding", getBoundingResult(detectedObject.boundingBox))
-      if (detectedObject.trackingId != null)
-        outputObject.putString("trackingID", detectedObject.trackingId?.toString()+""+i.toString())
-      val labels = Arguments.createArray()
-      detectedObject.labels.forEach { l ->
-        val lbl = Arguments.createMap()
-        lbl.putString("text", l.text)
-        lbl.putString("index", l.index?.toString())
-        lbl.putString("confidence", l.confidence?.toString())
-        labels.pushMap(lbl)
-      }
-      outputObject.putArray("labels", labels)
-      data.pushMap(outputObject)
-      i++;
-    }
-    return data
-  }
+  private fun makeResultObject(objects: List<DetectedObject>): List<Map<String, Any?>> {
+        val data = mutableListOf<Map<String, Any?>>()
+        var i = 0
+        for (detectedObject in objects) {
+            val labelsData = mutableListOf<Map<String, String?>>()
+            detectedObject.labels.forEach { label ->
+                labelsData.add(mapOf(
+                    "text" to label.text,
+                    "index" to label.index.toString(),
+                    "confidence" to label.confidence.toString()
+                ))
+            }
 
-  private fun getBoundingResult(boundingBox: Rect): WritableMap {
-    val coordinates: WritableMap = Arguments.createMap()
-    coordinates.putInt("top", boundingBox.top)
-    coordinates.putInt("left", boundingBox.left)
-    coordinates.putInt("width", boundingBox.width())
-    coordinates.putInt("height", boundingBox.height())
-    return coordinates;
-  }
-  private fun tfGetBoundingResult(boundingBox: RectF): WritableMap {
-    val coordinates: WritableMap = Arguments.createMap()
-    coordinates.putInt("top", boundingBox.top.toInt())
-    coordinates.putInt("left", boundingBox.left.toInt())
-    coordinates.putInt("width", boundingBox.width().toInt())
-    coordinates.putInt("height", boundingBox.height().toInt())
-    return coordinates;
-  }
+            val outputObject = mutableMapOf<String, Any?>(
+                "bounding" to getBoundingResult(detectedObject.boundingBox),
+                "labels" to labelsData
+            )
+            if (detectedObject.trackingId != null) {
+                outputObject["trackingID"] = detectedObject.trackingId?.toString() + i.toString()
+            }
+            data.add(outputObject)
+            i++
+        }
+        return data
+    }
+
+    private fun getBoundingResult(boundingBox: Rect): Map<String, Int> {
+        return mapOf(
+            "top" to boundingBox.top,
+            "left" to boundingBox.left,
+            "width" to boundingBox.width(),
+            "height" to boundingBox.height()
+        )
+    }
+
+    private fun tfGetBoundingResult(boundingBox: RectF): Map<String, Int> {
+        return mapOf(
+            "top" to boundingBox.top.toInt(),
+            "left" to boundingBox.left.toInt(),
+            "width" to boundingBox.width().toInt(),
+            "height" to boundingBox.height().toInt()
+        )
+    }
 
     private fun convertImageProxyToBitmap(imageProxy: ImageProxy): Bitmap? {
         val image = imageProxy.image ?: return null
         val yBuffer = image.planes[0].buffer // Y
         val uBuffer = image.planes[1].buffer // U
         val vBuffer = image.planes[2].buffer // V
+
         val ySize = yBuffer.remaining()
         val uSize = uBuffer.remaining()
         val vSize = vBuffer.remaining()
+
         val nv21 = ByteArray(ySize + uSize + vSize)
         yBuffer.get(nv21, 0, ySize)
         vBuffer.get(nv21, ySize, vSize)
@@ -225,20 +292,34 @@ class MlkitOdtFrameProcessorPlugin(reactContext: ReactApplicationContext): Frame
         yuvImage.compressToJpeg(Rect(0, 0, imageProxy.width, imageProxy.height), 100, out)
         val byteArray = out.toByteArray()
         val originalBitmap = BitmapFactory.decodeByteArray(byteArray, 0, byteArray.size)
+
         // Rotate the bitmap based on the rotation degrees
         val rotationDegrees = imageProxy.imageInfo.rotationDegrees
-            val matrix = Matrix()
-            matrix.postRotate(rotationDegrees.toFloat())
+        val matrix = Matrix()
+        matrix.postRotate(rotationDegrees.toFloat())
 
-        return Bitmap.createBitmap(
-            originalBitmap, 
-            0, 
-            0, 
-            originalBitmap.width, 
-            originalBitmap.height, 
-            matrix, 
+        val rotatedBitmap = Bitmap.createBitmap(
+            originalBitmap,
+            0,
+            0,
+            originalBitmap.width,
+            originalBitmap.height,
+            matrix,
             true
         )
+        // Recycle the original bitmap if it's different from the rotated one and no longer needed
+        if (originalBitmap != rotatedBitmap) {
+            originalBitmap.recycle()
+        }
+
+
+        // --- Save the rotated bitmap to a temporary file ---
+
+        //saveBitmapToFile(_context, rotatedBitmap, "rotated_image.jpg")
+
+        // --- End saving ---
+
+        return rotatedBitmap
     }
     fun rotateBitmap(mediaImage: Image, rotationDegrees: Int): Bitmap? {
         Log.d("ImageProcessing", "Received image for rotation.")
@@ -301,6 +382,64 @@ class MlkitOdtFrameProcessorPlugin(reactContext: ReactApplicationContext): Frame
             Log.e("ImageProcessing", "Exception while converting Bitmap to Image: ${e.message}")
             return null
         }
+    }
+
+     private fun saveBitmapToFile(context: Context, bitmap: Bitmap, baseFilename: String? = null) {
+        val timestamp = SimpleDateFormat("yyyyMMdd_HHmmssSSS", Locale.US).format(Date())
+        val actualFilename = baseFilename
+
+        // Choose storage location:
+        // 1. App-specific cache directory (recommended for temporary files)
+        val cacheDir = context.cacheDir
+        val file = File(cacheDir, actualFilename)
+
+        // 2. App-specific files directory (for files you want to keep longer but private to app)
+        // val filesDir = context.getExternalFilesDir(null) // Or context.filesDir for internal
+        // val file = File(filesDir, actualFilename)
+
+        // 3. Public directory (requires more permissions and careful handling of Scoped Storage on Android 10+)
+        //    For temporary images, app-specific storage is usually better.
+        // val publicDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES)
+        // val file = File(publicDir, actualFilename)
+        // if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q && !publicDir.exists()) {
+        // publicDir.mkdirs()
+        // }
+
+        try {
+            FileOutputStream(file).use { outStream ->
+                bitmap.compress(Bitmap.CompressFormat.JPEG, 90, outStream) // Adjust quality as needed
+                outStream.flush()
+                Log.d("VisionCameraOCR", "Bitmap saved successfully to: ${file.absolutePath}")
+            }
+        } catch (e: IOException) {
+            Log.e("VisionCameraOCR", "Error saving bitmap to file", e)
+        }
+    }
+     /**
+     * Gets the current rotation of the device's default display surface.
+     *
+     * @param context The Android application or activity context.
+     * @return An integer representing the rotation. This will be one of:
+     *         <ul>
+     *           <li>{@link android.view.Surface#ROTATION_0} (no rotation, natural orientation)</li>
+     *           <li>{@link android.view.Surface#ROTATION_90} (rotated 90 degrees clockwise)</li>
+     *           <li>{@link android.view.Surface#ROTATION_180} (rotated 180 degrees)</li>
+     *           <li>{@link android.view.Surface#ROTATION_270} (rotated 270 degrees clockwise)</li>
+     *         </ul>
+     *         Returns -1 if the context is null or the WindowManager service cannot be accessed.
+     */
+    fun getDeviceSurfaceRotation(context: Context?): Int {
+        if (context == null) {
+            System.err.println("Error: Context cannot be null to get device surface rotation.")
+            return -1 // Or throw an IllegalArgumentException
+        }
+        val windowManager = context.getSystemService(Context.WINDOW_SERVICE)  as? WindowManager
+        return windowManager?.defaultDisplay?.rotation ?: run {
+                System.err.println("Error: Could not retrieve WindowManager or Display service.")
+                // For Android-specific logging, consider:
+                // Log.e("Frame", "Error: Could not retrieve WindowManager or Display service.")
+                -1
+            }
     }
         
 }

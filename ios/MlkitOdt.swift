@@ -5,7 +5,7 @@
 //  Created by Ritesh Jariwala on 14/06/24.
 //  Copyright © 2024. All rights reserved.
 //
-
+import VisionCamera
 import Foundation
 import FirebaseMLModelDownloader
 import MLKitObjectDetectionCustom
@@ -25,10 +25,16 @@ import Vision
 import AVFoundation
 
 @objc(MlkitOdtFrameProcessorPlugin)
-public class MlkitOdtFrameProcessorPlugin: NSObject, FrameProcessorPluginBase {
+public class MlkitOdtFrameProcessorPlugin: FrameProcessorPlugin {
     
-    @objc
-    public static func callback(_ frame: Frame!, withArgs args: [Any]!) -> Any! {
+    public override init(proxy: VisionCameraProxyHolder, options: [AnyHashable: Any]! = [:]) {
+        super.init(proxy: proxy, options: options)
+
+        print("MlkitOdtFrameProcessorPlugin initialized with options: \(String(describing: options))")
+    }
+    
+    public override func callback(_ frame: Frame, withArguments args: [AnyHashable : Any]?) -> Any {
+
         
         // guard (CMSampleBufferGetImageBuffer(frame.buffer) != nil) else {
         //   print("Failed to get image buffer from sample buffer.")
@@ -36,12 +42,12 @@ public class MlkitOdtFrameProcessorPlugin: NSObject, FrameProcessorPluginBase {
         // }
         // print("testing comes here...buffer data...2...",frame.buffer)
         // let visionImage = VisionImage(buffer: frame.buffer)
-        var modelName: String = ""; 
+        var modelName: String = "";
         var customModel: String = "";
         var singleImage: Int? = 0;
         var classification: Bool = false;
         var multiDetect: Bool = false;
-        if let options = args[0] as? [String: Any] {
+        if let options = args as? [String: Any] {
             print("options....\(options["customModel"])")
             modelName = options["modelName"] as? String ?? ""
             customModel = options["customModel"] as? String ?? ""
@@ -59,7 +65,7 @@ public class MlkitOdtFrameProcessorPlugin: NSObject, FrameProcessorPluginBase {
         }
         guard let imageBuffer = CMSampleBufferGetImageBuffer(frame.buffer) else {
           print("Failed to get image buffer from sample buffer.")
-          return nil
+            return [:]
         }
 
         var ciImage = CIImage(cvPixelBuffer: imageBuffer)
@@ -68,17 +74,17 @@ public class MlkitOdtFrameProcessorPlugin: NSObject, FrameProcessorPluginBase {
         //print("current Device Orientation: \(curDeviceOrientation) \(isLandscape)")
         switch curDeviceOrientation {
             case UIDeviceOrientation.portraitUpsideDown:  // Device oriented vertically, Home button on the top
-                ciImage = ciImage.oriented(forExifOrientation: 3)
+                ciImage = ciImage.oriented(forExifOrientation: 8)
             case UIDeviceOrientation.landscapeLeft:       // Device oriented horizontally, Home button on the right
-                ciImage = ciImage.oriented(forExifOrientation: 3)
+                ciImage = ciImage.oriented(forExifOrientation: 1)
             case UIDeviceOrientation.landscapeRight:      // Device oriented horizontally, Home button on the left
                 ciImage = ciImage.oriented(forExifOrientation: 3)
             case UIDeviceOrientation.portrait:            // Device oriented vertically, Home button on the bottom
-                ciImage = ciImage.oriented(forExifOrientation: 1)
+                ciImage = ciImage.oriented(forExifOrientation: 6)
             case UIDeviceOrientation.faceUp:
-            ciImage = ciImage.oriented(forExifOrientation: isLandscape ? 3 : 1)
+            ciImage = ciImage.oriented(forExifOrientation: isLandscape ? isDeviceInLandscapeWhenFaceUpLeft() ? 3 : 1 : 6)
             case UIDeviceOrientation.faceDown:
-                ciImage = ciImage.oriented(forExifOrientation: isLandscape ? 3 : 1)
+                ciImage = ciImage.oriented(forExifOrientation: isLandscape ? 1 : 6)
             case UIDeviceOrientation.unknown:
                 ciImage = ciImage.oriented(forExifOrientation: 1)
             default:
@@ -86,7 +92,7 @@ public class MlkitOdtFrameProcessorPlugin: NSObject, FrameProcessorPluginBase {
         }
         guard let cgImage = CIContext().createCGImage(ciImage, from: ciImage.extent) else {
             print("Failed to create bitmap from image.")
-            return nil
+            return [:]
         }
         
         let image = UIImage(cgImage: cgImage)
@@ -95,7 +101,7 @@ public class MlkitOdtFrameProcessorPlugin: NSObject, FrameProcessorPluginBase {
 //             // Define file path where you want to save the image
 //             let documentsDirectory = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first!
 //             let fileURL = documentsDirectory.appendingPathComponent("image-ob-detection.png")
-//            
+//
 //             do {
 //                 // Write PNG data to file
 //                 try pngData.write(to: fileURL)
@@ -108,7 +114,7 @@ public class MlkitOdtFrameProcessorPlugin: NSObject, FrameProcessorPluginBase {
 //         }
         //let visionImage = VisionImage(image: image)
         print("FrameData detect objects: \(image.size.width)x\(image.size.height)")
-        print("args: \(args[0]) \(modelName) \(customModel) \(absoluteModelPath)")
+        print("args: \(args) \(modelName) \(customModel) \(absoluteModelPath)")
 
          if customModel == "tensorflow" {
             let tfObjectDetectorHelper = TFObjectDetectorHelper(modelPath: absoluteModelPath, modelName: modelName, scoreThreshold: 0.5, maxResults: 3)
@@ -142,7 +148,7 @@ public class MlkitOdtFrameProcessorPlugin: NSObject, FrameProcessorPluginBase {
                  
             } catch let error {
                 print("Failed to detect objects in image with error: \(error.localizedDescription).")
-                return nil
+                return [:]
             }
             // detector.process(visionImage) { result, error in
             //     do {
@@ -270,6 +276,20 @@ func getDocumentsDirectory() -> URL? {
         // Otherwise, check if the current device orientation is landscape
         return orientation == .landscapeLeft || orientation == .landscapeRight
     }
+    func isDeviceInLandscapeWhenFaceUpLeft() -> Bool {
+        let orientation = UIDevice.current.orientation
+        // If the device is face up, check the interface orientation
+        if orientation == .faceUp {
+            // Get the current interface orientation
+            let interfaceOrientation = UIApplication.shared.windows.first?.windowScene?.interfaceOrientation
+            if let interfaceOrientation = interfaceOrientation {
+                return interfaceOrientation == .landscapeLeft
+            }
+        }
+        // Otherwise, check if the current device orientation is landscape
+        return orientation == .landscapeLeft
+    }
+
 @objc(MlkitOdt)
 class MlkitOdt: NSObject {
     @objc
