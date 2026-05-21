@@ -12,7 +12,7 @@ Pod::Spec.new do |s|
 
   s.platforms    = { :ios => "10.0" }
   #s.source       = { :git => "https://github.com/artikq/react-native-mlkit-odt.git", :tag => "#{s.version}" }
-  s.source       = { :branch => "https://github.com/pcgversion/react-native-mlkit-odt/tree/react-native-mlkit-odt-v3"}
+  s.source       = { :branch => "https://github.com/pcgversion/react-native-mlkit-odt-4.7.1.gif"}
 
   s.source_files = "ios/**/*.{h,m,mm,swift}"
    # Explicitly define public headers.
